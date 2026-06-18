@@ -1,0 +1,24 @@
+exec:
+  timeout: 60
+  command: "python3 harness/run_visible_playtest_sample.py --output-dir artifacts/generated_asset_sample --use-generated-assets"
+evidence:
+  required:
+    - summary.json
+    - gallery.html
+    - gallery_browser.png
+    - nodes/*/asset_manifest.json
+    - nodes/*/animation_manifest.json
+    - nodes/*/project/assets/player_sheet.png
+    - nodes/*/project/assets/pickup_icon.png
+    - nodes/*/project/assets/gate_panel.png
+    - nodes/*/project/assets/exit_portal.png
+    - nodes/*/project/assets/tile_panel.png
+    - nodes/*/project/assets/background_panel.png
+    - nodes/*/screenshots/first_frame.png
+    - nodes/*/videos/video_capture.json
+    - nodes/*/videos/keypoint_trace.mp4
+    - nodes/*/scene_contract.json
+    - nodes/*/verification_report.json
+browser_verification:
+  command: "opencli browser generatedassets open http://localhost:8782/gallery.html"
+  screenshot: "artifacts/generated_asset_sample/gallery_browser.png"

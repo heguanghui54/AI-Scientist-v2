@@ -1,0 +1,22 @@
+{
+  "locked": {
+    "genre": "surreal puzzle metroidvania platformer",
+    "core_fantasy": "a small lantern creature explores a sealed underground terrarium of wells, roots, hidden animals, and impossible rooms",
+    "player_identity": "small lantern creature",
+    "player_skills": ["jump", "bubble_float", "lantern_reveal", "disc_dash"],
+    "enemy_types": ["shadow_ferret", "sleeping_ostrich"],
+    "art_style": "Animal Well-inspired surreal pixel art: cavernous blacks, muted neon pixels, dreamy scanlines, dense subterranean silhouettes"
+  },
+  "preferred": {
+    "mood": "mysterious, quiet, beautiful, unsettling",
+    "background_density": "rich",
+    "combat_style": "avoidance and defensive timing rather than direct violence",
+    "palette": ["cavern black", "muted teal neon", "violet blue shadow", "warm lantern amber", "moss green"],
+    "visual_reference_notes": "Inspired by Animal Well's dense interconnected labyrinth mood, dark negative space, glowing pixel accents, scanline atmosphere, and strange animal presence; do not copy original characters, rooms, icons, or assets."
+  },
+  "open": {
+    "room_layout": true,
+    "boss_design": false,
+    "pickup_names": true
+  }
+}

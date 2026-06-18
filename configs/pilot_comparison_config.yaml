@@ -1,0 +1,28 @@
+agent:
+  num_workers: 1
+  search:
+    num_drafts: 1
+    max_debug_depth: 1
+    debug_prob: 0.0
+  systems:
+    - full
+    - baseline_one_shot
+    - ablation_no_graph
+    - ablation_no_keypoints
+  multi_seed_eval:
+    num_seeds: 1
+exec:
+  timeout: 30
+  command: "python harness/run_playable_prompt_suite.py --output-dir artifacts/playable_multiseed_suite --seeds 3 --use-placeholder-art"
+evidence:
+  required:
+    - game_artifact_manifest.json
+    - graph_manifest.json
+    - asset_manifest.json
+    - animation_manifest.json
+    - verification_report.json
+    - screenshots/first_frame.png
+    - screenshot_capture.json
+    - scene_contract.json
+    - replays/critical_path.json
+    - keypoints/mandatory_keypoints.json

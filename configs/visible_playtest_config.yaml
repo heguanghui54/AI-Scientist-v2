@@ -1,0 +1,18 @@
+exec:
+  timeout: 45
+  command: "python harness/run_visible_playtest_sample.py --output-dir artifacts/visible_playtest_sample --use-placeholder-art"
+evidence:
+  required:
+    - summary.json
+    - gallery.html
+    - gallery_browser.png
+    - nodes/*/screenshots/first_frame.png
+    - nodes/*/screenshot_capture.json
+    - nodes/*/videos/frame_captures.json
+    - nodes/*/videos/video_capture.json
+    - nodes/*/videos/keypoint_trace.mp4
+    - nodes/*/scene_contract.json
+    - nodes/*/verification_report.json
+browser_verification:
+  command: "opencli browser visgallery open http://localhost:8765/gallery.html"
+  screenshot: "artifacts/visible_playtest_sample/gallery_browser.png"
