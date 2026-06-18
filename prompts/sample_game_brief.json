@@ -1,0 +1,21 @@
+{
+  "locked": {
+    "genre": "metroidvania action platformer",
+    "core_fantasy": "cursed knight explores a thunder monastery",
+    "player_identity": "cursed knight",
+    "player_skills": ["jump", "dash", "parry", "moon_blade"],
+    "enemy_types": ["infected_monk", "lantern_spirit"],
+    "art_style": "detailed gothic pixel art"
+  },
+  "preferred": {
+    "mood": "dark but beautiful",
+    "background_density": "rich",
+    "combat_style": "melee with defensive parry",
+    "palette": ["moon blue", "wet stone", "candle gold", "storm violet"]
+  },
+  "open": {
+    "room_layout": true,
+    "boss_design": true,
+    "pickup_names": true
+  }
+}

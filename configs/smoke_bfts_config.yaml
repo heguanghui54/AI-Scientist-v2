@@ -1,0 +1,28 @@
+agent:
+  num_workers: 1
+  search:
+    num_drafts: 3
+    max_debug_depth: 1
+    debug_prob: 0.0
+  stages:
+    root_concept_nodes: 3
+    spec_graph_nodes: 3
+    engine_scaffold_nodes: 4
+    art_animation_stub_nodes: 3
+    verifier_debug_nodes: 5
+    evidence_summary_nodes: 2
+  multi_seed_eval:
+    num_seeds: 1
+exec:
+  timeout: 30
+  command: "python harness/run_smoke_campaign.py --nodes 20 --use-placeholder-art"
+evidence:
+  required:
+    - game_artifact_manifest.json
+    - graph_manifest.json
+    - asset_manifest.json
+    - animation_manifest.json
+    - verification_report.json
+    - screenshots/first_frame.png
+    - replays/critical_path.json
+    - keypoints/mandatory_keypoints.json

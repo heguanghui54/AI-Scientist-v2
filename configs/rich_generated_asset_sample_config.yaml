@@ -1,0 +1,30 @@
+exec:
+  timeout: 60
+  command: "python3 harness/run_visible_playtest_sample.py --output-dir artifacts/rich_generated_asset_sample --use-rich-assets"
+evidence:
+  required:
+    - summary.json
+    - gallery.html
+    - nodes/*/asset_manifest.json
+    - nodes/*/animation_manifest.json
+    - nodes/*/project/assets/player_sheet.png
+    - nodes/*/project/assets/pickup_icon.png
+    - nodes/*/project/assets/gate_panel.png
+    - nodes/*/project/assets/exit_portal.png
+    - nodes/*/project/assets/tile_panel.png
+    - nodes/*/project/assets/background_panel.png
+    - nodes/*/project/assets/parallax_far.png
+    - nodes/*/project/assets/parallax_mid.png
+    - nodes/*/project/assets/enemy_patrol_sheet.png
+    - nodes/*/project/assets/hazard_spikes.png
+    - nodes/*/project/assets/signpost_tablet.png
+    - nodes/*/project/assets/ui_ability_strip.png
+    - nodes/*/screenshots/first_frame.png
+    - nodes/*/videos/video_capture.json
+    - nodes/*/videos/keypoint_trace.mp4
+    - nodes/*/scene_contract.json
+    - nodes/*/verification_report.json
+browser_verification:
+  command: "opencli browser richassets open http://localhost:8783/gallery.html"
+  state: "artifacts/rich_generated_asset_sample/gallery_browser_state.txt"
+  screenshot: "optional; OpenCLI screenshot capture hung during the 2026-06-18 run"

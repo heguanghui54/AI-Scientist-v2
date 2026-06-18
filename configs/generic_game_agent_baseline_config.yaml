@@ -1,0 +1,32 @@
+name: generic_game_agent_baseline
+created: 2026-06-18
+public_prompts: prompts/expanded_benchmark_prompts.jsonl
+hidden_verifier_specs: prompts/expanded_hidden_verifier_specs.jsonl
+output_dir: artifacts/generic_game_agent_baseline
+prompt_count: 60
+seed_count: 3
+systems:
+  - generic_game_agent
+use_generated_assets: true
+use_placeholder_art: false
+unique_suite_seeds: true
+node_count: 180
+command: >
+  python3 harness/run_generic_game_agent_baseline.py
+  --prompt prompts/expanded_benchmark_prompts.jsonl
+  --hidden-verifier prompts/expanded_hidden_verifier_specs.jsonl
+  --output-dir artifacts/generic_game_agent_baseline
+  --seeds 3
+  --use-generated-assets
+  --unique-suite-seeds
+status: completed_generic_sidecar_baseline
+verification:
+  filesystem_audit_issue_count: 0
+  observed_node_dirs: 180
+  verification_report_count: 180
+  unique_report_seeds: 180
+  build_gate_passes: 180
+  launch_gate_passes: 180
+  graph_gate_passes: 180
+  mandatory_keypoint_gate_passes: 0
+  generated_assets_enabled: 180

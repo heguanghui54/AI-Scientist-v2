@@ -1,0 +1,20 @@
+exec:
+  command: "python3 harness/build_manual_playtest_packet.py --visible-dir artifacts/visible_playtest_sample --output-dir artifacts/manual_playtest_packet"
+source:
+  visible_sample: artifacts/visible_playtest_sample
+output:
+  root: artifacts/manual_playtest_packet
+evidence:
+  required:
+    - README.md
+    - artifact_manifest.json
+    - label_schema.json
+    - labels_template.csv
+    - labels_template.jsonl
+    - packet_summary.json
+    - rater_instructions.md
+    - review_packet.html
+    - review_packet_browser.png
+browser_verification:
+  command: "opencli browser manualpacket open http://localhost:8781/artifacts/manual_playtest_packet/review_packet.html"
+  screenshot: artifacts/manual_playtest_packet/review_packet_browser.png

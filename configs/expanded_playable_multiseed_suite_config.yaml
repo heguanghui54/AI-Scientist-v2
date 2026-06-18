@@ -1,0 +1,27 @@
+name: expanded_playable_multiseed_suite
+created: 2026-06-18
+public_prompts: prompts/expanded20_benchmark_prompts.jsonl
+hidden_verifier_specs: prompts/expanded20_hidden_verifier_specs.jsonl
+output_dir: artifacts/expanded_playable_multiseed_suite
+prompt_count: 20
+seed_count: 3
+systems:
+  - full
+  - baseline_one_shot
+  - ablation_no_graph
+  - ablation_no_keypoints
+use_generated_assets: true
+use_placeholder_art: false
+node_count: 240
+command: >
+  python3 harness/run_playable_prompt_suite.py
+  --prompt prompts/expanded20_benchmark_prompts.jsonl
+  --hidden-verifier prompts/expanded20_hidden_verifier_specs.jsonl
+  --output-dir artifacts/expanded_playable_multiseed_suite
+  --seeds 3
+  --use-generated-assets
+status: completed_expanded_multiseed_tier
+verification:
+  filesystem_audit_issue_count: 0
+  opencli_http_summary_status: 200
+  opencli_browser_session: expandedmultiseed

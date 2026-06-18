@@ -1,0 +1,10 @@
+name: expanded_prompt_set
+created: 2026-06-18
+public_prompts: prompts/expanded_benchmark_prompts.jsonl
+hidden_verifier_specs: prompts/expanded_hidden_verifier_specs.jsonl
+prompt_count: 60
+status: expanded_to_60_prompt_scaffold
+notes:
+  - Expands beyond the five smoke prompts and preserves the first executed 20 prompts in expanded20 snapshot files.
+  - The first 20 prompts have one-seed and three-seed generated-asset execution artifacts.
+  - The 60-prompt scaffold has a three-seed generated-asset execution artifact in artifacts/main60_playable_multiseed_suite.

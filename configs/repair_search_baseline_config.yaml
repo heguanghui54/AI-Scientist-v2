@@ -1,0 +1,37 @@
+name: repair_search_baseline
+created: 2026-06-18
+public_prompts: prompts/expanded_benchmark_prompts.jsonl
+hidden_verifier_specs: prompts/expanded_hidden_verifier_specs.jsonl
+output_dir: artifacts/repair_search_baseline
+prompt_count: 60
+seed_count: 3
+systems:
+  - repair_search_baseline
+use_generated_assets: true
+use_placeholder_art: false
+unique_suite_seeds: true
+node_count: 180
+command: >
+  python3 harness/run_repair_search_baseline.py
+  --prompt prompts/expanded_benchmark_prompts.jsonl
+  --hidden-verifier prompts/expanded_hidden_verifier_specs.jsonl
+  --output-dir artifacts/repair_search_baseline
+  --seeds 3
+  --use-generated-assets
+  --unique-suite-seeds
+status: completed_repair_search_sidecar_baseline
+verification:
+  filesystem_audit_issue_count: 0
+  observed_node_dirs: 180
+  verification_report_count: 180
+  unique_report_seeds: 180
+  build_gate_passes: 180
+  launch_gate_passes: 180
+  graph_gate_passes: 180
+  mandatory_keypoint_gate_passes: 48
+  hard_gate_pass_rate: 0.2667
+  total_repair_events: 180
+  mean_repair_events: 1.0
+  mean_observed_keypoint_pass_rate: 0.8333
+  mean_game_score: 0.2428
+  expected_repair_event_policy: one bounded ability repair per node when the one-shot scaffold misses a required ability
