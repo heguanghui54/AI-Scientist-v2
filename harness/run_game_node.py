@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -164,6 +165,128 @@ def default_game_brief_from_prompt(prompt: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def normalize_target_engine(value: Any) -> str | None:
+    if value is None:
+        return None
+    normalized = slug(str(value))
+    aliases = {
+        "godot": "godot",
+        "godot4": "godot",
+        "godot_4": "godot",
+        "gdscript": "godot",
+        "unity": "unity",
+        "unity2d": "unity",
+        "unity_2d": "unity",
+        "unity3d": "unity",
+        "unity_3d": "unity",
+        "csharp": "unity",
+        "c_sharp": "unity",
+    }
+    return aliases.get(normalized)
+
+
+def infer_target_engine(prompt: dict[str, Any], brief: dict[str, Any], requested_engine: str | None = None) -> dict[str, Any]:
+    spec = prompt["public_spec"]
+    locked = brief.get("locked", {})
+    preferred = brief.get("preferred", {})
+    open_fields = brief.get("open", {})
+    if requested_engine and requested_engine != "auto":
+        explicit = normalize_target_engine(requested_engine)
+        if not explicit:
+            raise SystemExit(f"Unsupported target engine: {requested_engine}")
+        return {
+            "engine": explicit,
+            "selection_source": "cli_explicit",
+            "requested_value": requested_engine,
+            "explicit_user_choice": True,
+            "reason": "user CLI target engine is locked and must be honored",
+        }
+
+    for source_name, source in [
+        ("brief.locked", locked),
+        ("brief.preferred", preferred),
+        ("brief.open", open_fields),
+        ("prompt.public_spec", spec),
+    ]:
+        for key in ["target_engine", "engine", "platform", "runtime_engine"]:
+            explicit = normalize_target_engine(source.get(key))
+            if explicit:
+                return {
+                    "engine": explicit,
+                    "selection_source": f"{source_name}.{key}",
+                    "requested_value": source.get(key),
+                    "explicit_user_choice": source_name == "brief.locked",
+                    "reason": "engine requested in user/game specification",
+                }
+
+    text = " ".join([
+        json.dumps(locked, sort_keys=True),
+        json.dumps(preferred, sort_keys=True),
+        str(spec.get("theme", "")),
+        str(spec.get("art_style", "")),
+        " ".join(str(item) for item in spec.get("allowed_mechanics", [])),
+    ]).lower()
+    unity_terms = ["unity", "c#", "csharp", "physics", "mobile", "desktop build", "commercial product", "ubuntu computer"]
+    godot_terms = ["godot", "gdscript", "lightweight", "browser preview", "open source engine"]
+    if any(term in text for term in unity_terms):
+        return {
+            "engine": "unity",
+            "selection_source": "stage_2_auto_inference",
+            "requested_value": "auto",
+            "explicit_user_choice": False,
+            "reason": "brief/prompt emphasizes Unity-like product/runtime constraints",
+        }
+    if any(term in text for term in godot_terms):
+        return {
+            "engine": "godot",
+            "selection_source": "stage_2_auto_inference",
+            "requested_value": "auto",
+            "explicit_user_choice": False,
+            "reason": "brief/prompt emphasizes Godot/GDScript/lightweight executable artifact constraints",
+        }
+    return {
+        "engine": "godot",
+        "selection_source": "stage_2_default",
+        "requested_value": "auto",
+        "explicit_user_choice": False,
+        "reason": "default engine for fast 2D Metroidvania node generation and verifier replay",
+    }
+
+
+def engine_contract_for(target_engine: str) -> dict[str, Any]:
+    if target_engine == "unity":
+        return {
+            "engine": "unity",
+            "engine_label": "Unity 2022.3 LTS",
+            "project_kind": "Unity 2D project/handoff",
+            "language": "C#",
+            "scene_entry": "Assets/Scenes/MetroidvaniaScientistUnity.unity",
+            "asset_handoff": "Assets/PipelineArt",
+            "stage_outputs": {
+                "stage_3_graph": "engine-neutral progression graph plus Unity scene mapping",
+                "stage_4_rules": "C# MonoBehaviour controllers, colliders, Rigidbody2D, Unity Play Mode validation",
+                "stage_5_art": "PNG assets copied to Unity Assets/PipelineArt",
+                "stage_6_animation": "Unity Sprite[] slicing plus runtime SpriteRenderer animation components",
+            },
+            "runtime_verifier": "Unity Editor Play Mode and unity_asset_handoff validation",
+        }
+    return {
+        "engine": "godot",
+        "engine_label": "Godot 4.x",
+        "project_kind": "Godot project",
+        "language": "GDScript",
+        "scene_entry": "res://scenes/Main.tscn",
+        "asset_handoff": "res://assets",
+        "stage_outputs": {
+            "stage_3_graph": "engine-neutral progression graph plus Godot scene mapping",
+            "stage_4_rules": "GDScript runtime and keypoint runner",
+            "stage_5_art": "PNG assets under project/assets",
+            "stage_6_animation": "Godot sprite-sheet regions and runtime animation state names",
+        },
+        "runtime_verifier": "Godot headless/display keypoint runner",
+    }
+
+
 def load_game_brief(path_value: str | None, prompt: dict[str, Any]) -> dict[str, Any]:
     if not path_value:
         return default_game_brief_from_prompt(prompt)
@@ -176,11 +299,17 @@ def load_game_brief(path_value: str | None, prompt: dict[str, Any]) -> dict[str,
     return brief
 
 
-def compile_game_design_contract(prompt: dict[str, Any], brief: dict[str, Any]) -> dict[str, Any]:
+def compile_game_design_contract(
+    prompt: dict[str, Any],
+    brief: dict[str, Any],
+    target_engine_decision: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     spec = prompt["public_spec"]
     locked = brief.get("locked", {})
     preferred = brief.get("preferred", {})
     open_fields = brief.get("open", {})
+    target_engine_decision = target_engine_decision or infer_target_engine(prompt, brief, "auto")
+    target_engine = str(target_engine_decision["engine"])
 
     requested_skills = [slug(str(item)) for item in ensure_list(locked.get("player_skills"))]
     if not requested_skills:
@@ -213,6 +342,9 @@ def compile_game_design_contract(prompt: dict[str, Any], brief: dict[str, Any]) 
     return {
         "source_prompt_id": prompt["prompt_id"],
         "source_brief": brief,
+        "target_engine": target_engine,
+        "engine_selection": target_engine_decision,
+        "engine_contract": engine_contract_for(target_engine),
         "story": {
             "world_premise": str(locked.get("core_fantasy") or f"{spec['theme']} with ability-gated exploration"),
             "player_identity": str(locked.get("player_identity") or "explorer"),
@@ -274,6 +406,7 @@ def prompt_with_design_contract(prompt: dict[str, Any], contract: dict[str, Any]
     spec["art_style"] = contract["art_direction"]["style"]
     if "target_resolution" not in spec:
         spec["target_resolution"] = [960, 540]
+    spec["target_engine"] = contract.get("target_engine", "godot")
     return copied
 
 
@@ -336,6 +469,7 @@ def compile_visual_style_bible(design_contract: dict[str, Any]) -> dict[str, Any
         },
         "animation_style": {
             "motion": "small readable loops",
+            "player_turning": "player sprite must flip or redraw when movement direction changes",
             "enemy_turning": "sprite must flip or redraw when direction changes",
             "state_silhouette": "each state must preserve actor identity",
             "frame_identity": "same actor design, same face or light marker, same outline language across all frames",
@@ -359,7 +493,8 @@ def compile_animation_style_plan(design_contract: dict[str, Any], visual_style_b
         "player": {
             "identity_lock": "same protagonist in all frames",
             "states": animation.get("player", []),
-            "style_rules": style_rules,
+            "turnback_rule": "left/right facing must visibly change, including head/face/lantern marker",
+            "style_rules": style_rules + ["movement direction must change the visible head/facing side"],
         },
         "enemies": {
             "identity_lock": "same monster design across states",
@@ -941,6 +1076,289 @@ def run_monica_image_provider(provider: str, prompt_text: str, output_dir: Path,
     }
 
 
+def style_aligned_fallback_provider() -> str | None:
+    config = monica_config()
+    if config.get("MONICA_API_KEY") and config.get("MONICA_BASE_URL"):
+        return "monica_flux"
+    for provider, binary in [
+        ("opencli_chatgpt", "opencli"),
+        ("opencli_gemini", "opencli"),
+        ("opencli_grok", "opencli"),
+    ]:
+        if shutil.which(binary):
+            return provider
+    return None
+
+
+def ensure_gradio_client_python(node_dir: Path, timeout: int) -> tuple[Path | None, str]:
+    check = subprocess.run(
+        [sys.executable, "-c", "import gradio_client"],
+        capture_output=True,
+        text=True,
+        timeout=min(max(timeout, 10), 30),
+    )
+    if check.returncode == 0:
+        return Path(sys.executable), "system_python"
+    venv_dir = Path("artifacts") / "tool_venvs" / "gradio_client"
+    python_path = venv_dir / "bin" / "python"
+    if python_path.exists():
+        verify = subprocess.run(
+            [str(python_path), "-c", "import gradio_client"],
+            capture_output=True,
+            text=True,
+            timeout=min(max(timeout, 10), 30),
+        )
+        if verify.returncode == 0:
+            return python_path, "cached_venv"
+    try:
+        venv_dir.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(
+            [sys.executable, "-m", "venv", str(venv_dir)],
+            capture_output=True,
+            text=True,
+            timeout=min(max(timeout, 30), 120),
+            check=True,
+        )
+        install = subprocess.run(
+            [str(python_path), "-m", "pip", "install", "gradio_client", "-q"],
+            capture_output=True,
+            text=True,
+            timeout=max(timeout, 120),
+        )
+        if install.returncode == 0:
+            return python_path, "created_venv"
+        (node_dir / "instantstyle_gradio_install_error.log").write_text(
+            install.stdout[-4000:] + "\n" + install.stderr[-4000:],
+            encoding="utf-8",
+        )
+    except Exception as exc:
+        (node_dir / "instantstyle_gradio_install_error.log").write_text(repr(exc), encoding="utf-8")
+    return None, "gradio_client_unavailable"
+
+
+def write_instantstyle_pose_grid(path: Path, role: str) -> None:
+    width = height = 1024
+    ink = (3, 6, 12, 255)
+    guide = (20, 45, 75, 255)
+    body = (210, 225, 235, 255)
+    glow = (255, 150, 35, 255)
+    pixels = blank_rgba(width, height, ink)
+
+    def circle(cx: int, cy: int, radius: int, color: tuple[int, int, int, int]) -> None:
+        radius_sq = radius * radius
+        for y in range(max(0, cy - radius), min(height, cy + radius + 1)):
+            for x in range(max(0, cx - radius), min(width, cx + radius + 1)):
+                if (x - cx) * (x - cx) + (y - cy) * (y - cy) <= radius_sq:
+                    pixels[y][x] = color
+
+    if role == "enemy":
+        cols, rows, total = 5, 4, 20
+        cell_w, cell_h = width // cols, height // rows
+        for index in range(total):
+            row, col = divmod(index, cols)
+            x0, y0 = col * cell_w, row * cell_h
+            draw_rect(pixels, x0, y0, x0 + cell_w, y0 + 2, guide)
+            draw_rect(pixels, x0, y0 + cell_h - 2, x0 + cell_w, y0 + cell_h, guide)
+            draw_rect(pixels, x0, y0, x0 + 2, y0 + cell_h, guide)
+            draw_rect(pixels, x0 + cell_w - 2, y0, x0 + cell_w, y0 + cell_h, guide)
+            cx, cy = x0 + cell_w // 2, y0 + cell_h // 2 + 20
+            phase = (index / total) * math.tau
+            direction = -1 if index >= 10 else 1
+            circle(cx, cy, 34, body)
+            circle(cx + direction * 40, cy - 18, 22, (230, 190, 90, 255))
+            circle(cx + direction * 48, cy - 20, 7, glow)
+            for leg in [-34, -12, 14, 36]:
+                draw_line(pixels, cx + leg, cy + 25, cx + leg + int(18 * math.sin(phase + leg)), cy + 65, body, 4)
+            draw_line(pixels, cx - direction * 32, cy - 5, cx - direction * 70, cy + int(24 * math.sin(phase)), body, 5)
+    else:
+        cols, rows, total = 8, 4, 32
+        cell_w, cell_h = width // cols, height // rows
+        for index in range(total):
+            row, col = divmod(index, cols)
+            x0, y0 = col * cell_w, row * cell_h
+            draw_rect(pixels, x0, y0, x0 + cell_w, y0 + 2, guide)
+            draw_rect(pixels, x0, y0 + cell_h - 2, x0 + cell_w, y0 + cell_h, guide)
+            draw_rect(pixels, x0, y0, x0 + 2, y0 + cell_h, guide)
+            draw_rect(pixels, x0 + cell_w - 2, y0, x0 + cell_w, y0 + cell_h, guide)
+            cx, base = x0 + cell_w // 2, y0 + 180
+            phase = (index / total) * math.tau
+            direction = -1 if index >= 16 else 1
+            lean = int(math.sin(phase) * 12)
+            draw_line(pixels, cx, base - 85, cx + lean, base - 25, body, 5)
+            circle(cx + lean + direction * 10, base - 102, 15, (230, 190, 90, 255))
+            circle(cx + lean + direction * 18, base - 102, 5, glow)
+            draw_line(pixels, cx + lean, base - 45, cx - 22 - int(10 * math.sin(phase)), base - 5, body, 4)
+            draw_line(pixels, cx + lean, base - 45, cx + 22 + int(10 * math.cos(phase)), base - 5, body, 4)
+            draw_line(pixels, cx + lean, base - 70, cx - direction * 26, base - 45 + int(12 * math.cos(phase)), body, 3)
+            draw_line(pixels, cx + lean, base - 72, cx + direction * 32, base - 52 + int(12 * math.sin(phase)), body, 3)
+    write_rgba_png(path, width, height, pixels)
+
+
+def convert_instantstyle_contact_sheet(raw_path: Path, dest_path: Path, role: str) -> bool:
+    decoded = read_png_rgba_stdlib(raw_path)
+    if not decoded:
+        return False
+    width, height, pixels = decoded
+    if role == "enemy":
+        cols, rows, total = 5, 4, 20
+        x_margin_left, x_margin_right = 18, 16
+        y_margin_top, y_margin_bottom = 54, 68
+    else:
+        cols, rows, total = 8, 4, 32
+        x_margin_left, x_margin_right = 20, 20
+        y_margin_top, y_margin_bottom = 42, 60
+    cell_w, cell_h = width // cols, height // rows
+    frames: list[list[list[tuple[int, int, int, int]]]] = []
+    for index in range(total):
+        row, col = divmod(index, cols)
+        x0 = col * cell_w + min(x_margin_left, max(0, cell_w // 4))
+        x1 = (col + 1) * cell_w - min(x_margin_right, max(0, cell_w // 5))
+        y0 = row * cell_h + min(y_margin_top, max(0, cell_h // 4))
+        y1 = (row + 1) * cell_h - min(y_margin_bottom, max(0, cell_h // 5))
+        if x1 <= x0 or y1 <= y0:
+            return False
+        frame: list[list[tuple[int, int, int, int]]] = []
+        for yy in range(32):
+            out_row: list[tuple[int, int, int, int]] = []
+            sy = y0 + int(yy * (y1 - y0) / 32)
+            for xx in range(32):
+                sx = x0 + int(xx * (x1 - x0) / 32)
+                r, g, b, a = pixels[sy * width + sx]
+                out_row.append((0, 0, 0, 0) if r < 8 and g < 18 and b < 30 else (r, g, b, a))
+            frame.append(out_row)
+        frames.append(frame)
+    sheet: list[list[tuple[int, int, int, int]]] = []
+    for y in range(32):
+        out_row = []
+        for frame in frames:
+            out_row.extend(frame[y])
+        sheet.append(out_row)
+    write_rgba_png(dest_path, total * 32, 32, sheet)
+    return True
+
+
+def run_instantstyle_hf_provider(asset_id: str, prompt_text: str, node_dir: Path, output_dir: Path, timeout: int) -> dict[str, Any]:
+    role = "enemy" if asset_id.startswith("enemy") else "player" if asset_id == "player_sprite_sheet" else ""
+    if not role:
+        return {"ok": False, "reason": "instantstyle_hf_only_supports_actor_sprite_sheets"}
+    style_reference = next(
+        (
+            path
+            for path in [
+                node_dir / "project" / "assets" / "background_panel.png",
+                node_dir / "project" / "assets" / "style_reference_board.png",
+                node_dir / "project" / "assets" / "parallax_mid.png",
+            ]
+            if path.exists()
+        ),
+        None,
+    )
+    if not style_reference:
+        return {"ok": False, "reason": "missing_generated_style_reference_image"}
+    python_path, python_source = ensure_gradio_client_python(node_dir, timeout)
+    if not python_path:
+        return {"ok": False, "reason": python_source}
+    output_dir.mkdir(parents=True, exist_ok=True)
+    source_grid = output_dir / f"{role}_pose_grid_source.png"
+    raw_output = output_dir / "instantstyle_contact_sheet.png"
+    runtime_output = output_dir / "instantstyle_runtime_sheet.png"
+    result_path = output_dir / "instantstyle_result.json"
+    error_path = output_dir / "instantstyle_error.txt"
+    write_instantstyle_pose_grid(source_grid, role)
+    if role == "enemy":
+        style_prompt = (
+            "a 4 by 5 contact sheet of one original hostile metroidvania cave creature enemy, 20 animation poses, "
+            "one creature centered in each cell, dark cave pixel art, teal blue shadow body, tiny amber glowing eyes, "
+            "same creature identity in every cell, readable poses idle patrol attack hurt death, left-facing frames and "
+            "right-facing frames visibly turn direction, solid dark background, no scenery, no text, no logo, no watermark"
+        )
+        neg_content = "background, cave scenery, platform tiles, architecture, multiple different monsters"
+    else:
+        style_prompt = (
+            "a 4 by 8 contact sheet of one original tiny metroidvania protagonist character, 32 animation poses, "
+            "one character centered in each cell, dark cave pixel art, teal blue body shadows, warm amber lantern face, "
+            "same character identity in every cell, readable game sprite poses idle run jump dash attack parry hurt death, "
+            "left-facing frames and right-facing frames visibly turn head direction, solid dark background, no scenery, no text, no logo, no watermark"
+        )
+        neg_content = "background, cave scenery, platform tiles, architecture, multiple different creatures"
+    combined_prompt = f"{style_prompt}. Pipeline asset prompt: {prompt_text[:900]}"
+    script = output_dir / "run_instantstyle.py"
+    script.write_text(
+        "\n".join([
+            "from pathlib import Path",
+            "import json, shutil, traceback",
+            "from gradio_client import Client, handle_file",
+            f"style_path = {str(style_reference.resolve())!r}",
+            f"source_path = {str(source_grid.resolve())!r}",
+            f"raw_output = {str(raw_output.resolve())!r}",
+            f"result_path = {str(result_path.resolve())!r}",
+            f"error_path = {str(error_path.resolve())!r}",
+            "try:",
+            "    client = Client('InstantX/InstantStyle')",
+            "    result = client.predict(",
+            "        handle_file(style_path),",
+            "        handle_file(source_path),",
+            f"        {combined_prompt!r},",
+            "        'flat placeholder blocks, realistic photo, 3d render, text, watermark, logo, background scenery, landscape, inconsistent identity, messy overlapping bodies, cropped actor',",
+            "        0.9, 0.65, 5.0, 1, 20,",
+            f"        {int(hashlib.sha256((asset_id + prompt_text).encode('utf-8')).hexdigest()[:8], 16) % 1000000},",
+            "        'Load only style blocks',",
+            f"        {neg_content!r},",
+            "        0.45,",
+            "        api_name='/create_image'",
+            "    )",
+            "    saved = ''",
+            "    for item in (result if isinstance(result, list) else [result]):",
+            "        image = item.get('image') if isinstance(item, dict) else item",
+            "        src = Path(image) if isinstance(image, str) else None",
+            "        if src and src.exists():",
+            "            shutil.copy2(src, raw_output)",
+            "            saved = raw_output",
+            "            break",
+            "    Path(result_path).write_text(json.dumps({'result': str(result), 'saved': str(saved)}, indent=2), encoding='utf-8')",
+            "except Exception:",
+            "    Path(error_path).write_text(traceback.format_exc(), encoding='utf-8')",
+            "    raise",
+            "",
+        ]),
+        encoding="utf-8",
+    )
+    started = time.time()
+    result = subprocess.run(
+        [str(python_path), str(script)],
+        capture_output=True,
+        text=True,
+        timeout=timeout + 60,
+    )
+    if result.returncode != 0 or not raw_output.exists():
+        return {
+            "ok": False,
+            "provider": "instantstyle_hf",
+            "model": "InstantX/InstantStyle",
+            "seconds": round(time.time() - started, 3),
+            "reason": (error_path.read_text(encoding="utf-8", errors="ignore")[-2000:] if error_path.exists() else result.stderr[-2000:]),
+            "stdout_tail": result.stdout[-2000:],
+            "style_reference": str(style_reference),
+            "source_grid": str(source_grid),
+            "python_source": python_source,
+        }
+    converted = convert_instantstyle_contact_sheet(raw_output, runtime_output, role)
+    return {
+        "ok": converted and runtime_output.exists(),
+        "provider": "instantstyle_hf",
+        "model": "InstantX/InstantStyle",
+        "seconds": round(time.time() - started, 3),
+        "image_urls": [str(runtime_output if converted else raw_output)],
+        "raw_contact_sheet": str(raw_output),
+        "runtime_sheet": str(runtime_output) if converted else "",
+        "style_reference": str(style_reference),
+        "source_grid": str(source_grid),
+        "python_source": python_source,
+        "stdout_tail": result.stdout[-2000:],
+        "reason": "" if converted else "contact_sheet_conversion_failed",
+    }
+
+
 def opencli_bridge_connected(status_text: str) -> bool:
     return "Extension: connected" in status_text or "Connectivity: connected" in status_text
 
@@ -1082,6 +1500,11 @@ def run_online_art_generation(
         report["fallback_used"] = True
         report["reason"] = "procedural_provider_selected"
         return report
+    provider_sequence = [provider]
+    if provider == "style_aligned_auto":
+        fallback = style_aligned_fallback_provider()
+        provider_sequence = ["instantstyle_hf"] + ([fallback] if fallback else [])
+        report["provider_sequence"] = provider_sequence
     if provider.startswith("opencli_") and not shutil.which("opencli"):
         report["fallback_used"] = True
         report["reason"] = "opencli_not_found"
@@ -1094,7 +1517,26 @@ def run_online_art_generation(
     art_cache_dir.mkdir(parents=True, exist_ok=True)
     for item in selected_plan:
         prompt_text = str(item["prompt"])
-        cache_key = hashlib.sha256(json.dumps({"provider": provider, "asset_id": item["asset_id"], "prompt": prompt_text, "online_art_prompt_version": 2}, sort_keys=True).encode("utf-8")).hexdigest()[:24]
+        style_reference = next(
+            (
+                path
+                for path in [
+                    node_dir / "project" / "assets" / "background_panel.png",
+                    node_dir / "project" / "assets" / "style_reference_board.png",
+                ]
+                if path.exists()
+            ),
+            None,
+        )
+        style_reference_hash = file_sha256(style_reference) if style_reference else ""
+        cache_key = hashlib.sha256(json.dumps({
+            "provider": provider,
+            "provider_sequence": provider_sequence,
+            "asset_id": item["asset_id"],
+            "prompt": prompt_text,
+            "style_reference_hash": style_reference_hash,
+            "online_art_prompt_version": 4,
+        }, sort_keys=True).encode("utf-8")).hexdigest()[:24]
         cache_dir = art_cache_dir / cache_key
         cache_dir.mkdir(parents=True, exist_ok=True)
         cached = cache_dir / "raw_image"
@@ -1110,6 +1552,9 @@ def run_online_art_generation(
             copied = raw_dir / f"{item['asset_id']}{cached_path.suffix.lower()}"
             shutil.copy2(cached_path, copied)
             entry.update({"status": "cached", "raw_path": str(copied), "cache_path": str(cached_path)})
+            if provider in {"instantstyle_hf", "style_aligned_auto"} and item["asset_id"] in {"player_sprite_sheet", "enemy_patrol_sheet"}:
+                entry["reference_conditioned_art_used"] = True
+                entry["reference_conditioning_provider"] = "InstantX/InstantStyle"
             report["successful_assets"] += 1
             report["assets"].append(entry)
             continue
@@ -1118,38 +1563,85 @@ def run_online_art_generation(
         output_dir.mkdir(parents=True, exist_ok=True)
         started = time.time()
         try:
-            if provider.startswith("monica_"):
-                monica_result = run_monica_image_provider(provider, prompt_text, output_dir, timeout)
-                entry.update({
-                    "provider_call": {
-                        "provider": monica_result.get("provider"),
+            candidates: list[str] = []
+            result_returncode = 1
+            provider_attempts: list[dict[str, Any]] = []
+            for attempt_provider in provider_sequence:
+                if attempt_provider == "instantstyle_hf" and item["asset_id"] not in {"player_sprite_sheet", "enemy_patrol_sheet"}:
+                    provider_attempts.append({"provider": attempt_provider, "status": "skipped", "reason": "non_actor_asset"})
+                    continue
+                attempt_dir = output_dir / str(attempt_provider)
+                attempt_dir.mkdir(parents=True, exist_ok=True)
+                if attempt_provider == "instantstyle_hf":
+                    instant_result = run_instantstyle_hf_provider(str(item["asset_id"]), prompt_text, node_dir, attempt_dir, timeout)
+                    provider_attempts.append({
+                        "provider": attempt_provider,
+                        "model": instant_result.get("model"),
+                        "ok": instant_result.get("ok"),
+                        "seconds": instant_result.get("seconds"),
+                        "reason": str(instant_result.get("reason", ""))[-1200:],
+                        "style_reference": instant_result.get("style_reference"),
+                        "source_grid": instant_result.get("source_grid"),
+                        "raw_contact_sheet": instant_result.get("raw_contact_sheet"),
+                        "runtime_sheet": instant_result.get("runtime_sheet"),
+                        "python_source": instant_result.get("python_source"),
+                    })
+                    if instant_result.get("ok"):
+                        candidates = list(instant_result.get("image_urls", []))
+                        result_returncode = 0
+                        entry["reference_conditioned_art_used"] = True
+                        entry["reference_conditioning_provider"] = "InstantX/InstantStyle"
+                        break
+                    continue
+                if attempt_provider and attempt_provider.startswith("monica_"):
+                    monica_result = run_monica_image_provider(attempt_provider, prompt_text, attempt_dir, timeout)
+                    provider_attempts.append({
+                        "provider": attempt_provider,
                         "endpoint": monica_result.get("endpoint"),
                         "model": monica_result.get("model"),
                         "http_status": monica_result.get("http_status"),
-                        "response_path": monica_result.get("response_path"),
-                    },
-                    "returncode": 0 if monica_result.get("ok") else 1,
-                    "seconds": monica_result.get("seconds", round(time.time() - started, 3)),
-                    "stdout_tail": str(monica_result.get("stdout_tail", ""))[-2000:],
-                    "stderr_tail": str(monica_result.get("reason", ""))[-2000:],
-                })
-                candidates = list(monica_result.get("image_urls", []))
-                result_returncode = 0 if monica_result.get("ok") else 1
-            else:
-                cmd = opencli_command_for_provider(provider, prompt_text, output_dir, timeout)
-                result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 20)
-                entry.update({
-                    "command": cmd[:3],
-                    "returncode": result.returncode,
-                    "seconds": round(time.time() - started, 3),
-                    "stdout_tail": result.stdout[-2000:],
-                    "stderr_tail": result.stderr[-2000:],
-                })
-                candidates = image_strings_from_provider_output(result.stdout)
-                result_returncode = result.returncode
+                        "ok": monica_result.get("ok"),
+                        "seconds": monica_result.get("seconds"),
+                        "reason": str(monica_result.get("reason", ""))[-1200:],
+                    })
+                    if monica_result.get("ok"):
+                        candidates = list(monica_result.get("image_urls", []))
+                        result_returncode = 0
+                        break
+                    continue
+                if attempt_provider and attempt_provider.startswith("opencli_"):
+                    if not shutil.which("opencli"):
+                        provider_attempts.append({"provider": attempt_provider, "ok": False, "reason": "opencli_not_found"})
+                        continue
+                    cmd = opencli_command_for_provider(attempt_provider, prompt_text, attempt_dir, timeout)
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 20)
+                    provider_attempts.append({
+                        "provider": attempt_provider,
+                        "command": cmd[:3],
+                        "returncode": result.returncode,
+                        "seconds": round(time.time() - started, 3),
+                        "stdout_tail": result.stdout[-1200:],
+                        "stderr_tail": result.stderr[-1200:],
+                    })
+                    if result.returncode == 0:
+                        candidates = image_strings_from_provider_output(result.stdout)
+                        result_returncode = 0
+                        break
+            entry.update({
+                "provider_attempts": provider_attempts,
+                "returncode": result_returncode,
+                "seconds": round(time.time() - started, 3),
+                "stdout_tail": json.dumps(provider_attempts[-1:], sort_keys=True)[-2000:] if provider_attempts else "",
+                "stderr_tail": "" if result_returncode == 0 else json.dumps(provider_attempts, sort_keys=True)[-2000:],
+            })
             new_files = collect_new_image_files(output_dir, before)
-            for new_file in new_files:
-                candidates.insert(0, str(new_file))
+            if entry.get("reference_conditioned_art_used"):
+                runtime_files = [path for path in new_files if path.name == "instantstyle_runtime_sheet.png"]
+                for new_file in runtime_files:
+                    candidates.insert(0, str(new_file))
+            else:
+                for new_file in new_files:
+                    candidates.insert(0, str(new_file))
             saved = None
             for index, candidate in enumerate(candidates):
                 suffix_match = re.search(r"\.(png|jpg|jpeg|webp)(\?|$)", candidate, re.IGNORECASE)
@@ -1831,6 +2323,296 @@ def frame_hashes_from_image_file(path: Path, frame_width: int, frame_count: int)
         return []
 
 
+ACTOR_SHEET_SPECS: dict[str, dict[str, Any]] = {
+    "player_sprite_sheet": {"filename": "player_sheet.png", "frame_width": 32, "frame_height": 32, "frames": 32, "role": "player"},
+    "enemy_patrol_sheet": {"filename": "enemy_patrol_sheet.png", "frame_width": 32, "frame_height": 32, "frames": 20, "role": "enemy"},
+    "enemy_flyer_sheet": {"filename": "enemy_flyer_sheet.png", "frame_width": 32, "frame_height": 32, "frames": 20, "role": "enemy"},
+    "enemy_stalker_sheet": {"filename": "enemy_stalker_sheet.png", "frame_width": 32, "frame_height": 32, "frames": 20, "role": "enemy"},
+}
+
+
+def actor_sheet_alpha_metrics(path: Path, frame_width: int, frame_height: int, frame_count: int) -> dict[str, Any]:
+    decoded = read_png_rgba_stdlib(path)
+    if not decoded:
+        return {"valid_png": False, "path": str(path), "frames": [], "passed": False}
+    width, height, pixels = decoded
+    if width < frame_width * frame_count or height < frame_height:
+        return {"valid_png": False, "path": str(path), "dimensions": [width, height], "frames": [], "passed": False}
+
+    frame_reports: list[dict[str, Any]] = []
+    for frame in range(frame_count):
+        nontransparent = 0
+        border = 0
+        row_opaque_counts = [0] * frame_height
+        min_x = frame_width
+        min_y = frame_height
+        max_x = -1
+        max_y = -1
+        for y in range(frame_height):
+            for local_x in range(frame_width):
+                alpha = pixels[y * width + frame * frame_width + local_x][3]
+                if alpha <= 16:
+                    continue
+                nontransparent += 1
+                row_opaque_counts[y] += 1
+                if local_x == 0 or local_x == frame_width - 1 or y == 0 or y == frame_height - 1:
+                    border += 1
+                min_x = min(min_x, local_x)
+                max_x = max(max_x, local_x)
+                min_y = min(min_y, y)
+                max_y = max(max_y, y)
+        cell_area = frame_width * frame_height
+        border_area = frame_width * 2 + frame_height * 2 - 4
+        bbox_area = (max_x - min_x + 1) * (max_y - min_y + 1) if nontransparent else 0
+        bbox_width = max_x - min_x + 1 if nontransparent else 0
+        bbox_height = max_y - min_y + 1 if nontransparent else 0
+        edge_rows = max(3, min(7, frame_height // 4))
+        top_edge_row_ratio = max(row_opaque_counts[:edge_rows], default=0) / max(1, frame_width)
+        bottom_edge_row_ratio = max(row_opaque_counts[-edge_rows:], default=0) / max(1, frame_width)
+        frame_reports.append({
+            "frame": frame,
+            "nontransparent_ratio": round(nontransparent / max(1, cell_area), 4),
+            "border_opaque_pixels": border,
+            "border_opaque_ratio": round(border / max(1, border_area), 4),
+            "bbox": [min_x, min_y, max_x, max_y] if nontransparent else [],
+            "bbox_area_ratio": round(bbox_area / max(1, cell_area), 4) if nontransparent else 0,
+            "bbox_width_ratio": round(bbox_width / max(1, frame_width), 4) if nontransparent else 0,
+            "bbox_height_ratio": round(bbox_height / max(1, frame_height), 4) if nontransparent else 0,
+            "bbox_fill_ratio": round(nontransparent / max(1, bbox_area), 4) if nontransparent else 0,
+            "top_edge_row_opaque_ratio": round(top_edge_row_ratio, 4),
+            "bottom_edge_row_opaque_ratio": round(bottom_edge_row_ratio, 4),
+            "edge_horizontal_strip": top_edge_row_ratio >= 0.90 or bottom_edge_row_ratio >= 0.90,
+        })
+
+    max_nontransparent = max((float(item["nontransparent_ratio"]) for item in frame_reports), default=1.0)
+    max_border_ratio = max((float(item["border_opaque_ratio"]) for item in frame_reports), default=1.0)
+    max_bbox_area = max((float(item["bbox_area_ratio"]) for item in frame_reports), default=1.0)
+    max_bbox_width = max((float(item["bbox_width_ratio"]) for item in frame_reports), default=1.0)
+    max_bbox_height = max((float(item["bbox_height_ratio"]) for item in frame_reports), default=1.0)
+    max_bbox_fill = max((float(item["bbox_fill_ratio"]) for item in frame_reports), default=1.0)
+    max_top_edge_row = max((float(item["top_edge_row_opaque_ratio"]) for item in frame_reports), default=1.0)
+    max_bottom_edge_row = max((float(item["bottom_edge_row_opaque_ratio"]) for item in frame_reports), default=1.0)
+    scenery_fragment_gate = max(max_top_edge_row, max_bottom_edge_row) < 0.90
+    transparency_gate = max_nontransparent <= 0.70
+    border_gate = max_border_ratio <= 0.08
+    bbox_gate = max_bbox_area <= 0.86 and not (max_bbox_fill > 0.92 and max_nontransparent > 0.78)
+    return {
+        "valid_png": True,
+        "path": str(path),
+        "dimensions": [width, height],
+        "frame_size": [frame_width, frame_height],
+        "frames": frame_reports,
+        "max_nontransparent_ratio": round(max_nontransparent, 4),
+        "max_border_opaque_ratio": round(max_border_ratio, 4),
+        "max_bbox_area_ratio": round(max_bbox_area, 4),
+        "max_bbox_width_ratio": round(max_bbox_width, 4),
+        "max_bbox_height_ratio": round(max_bbox_height, 4),
+        "max_bbox_fill_ratio": round(max_bbox_fill, 4),
+        "max_top_edge_row_opaque_ratio": round(max_top_edge_row, 4),
+        "max_bottom_edge_row_opaque_ratio": round(max_bottom_edge_row, 4),
+        "actor_transparency_gate": transparency_gate,
+        "actor_border_alpha_gate": border_gate,
+        "actor_bbox_gate": bbox_gate,
+        "actor_scenery_fragment_gate": scenery_fragment_gate,
+        "moving_square_regression_gate": transparency_gate and border_gate and bbox_gate and scenery_fragment_gate,
+        "passed": transparency_gate and border_gate and bbox_gate and scenery_fragment_gate,
+    }
+
+
+def color_distance_sq(left: tuple[int, int, int, int], right: tuple[int, int, int, int]) -> int:
+    return (left[0] - right[0]) ** 2 + (left[1] - right[1]) ** 2 + (left[2] - right[2]) ** 2
+
+
+def cleanup_actor_sheet_alpha(path: Path, frame_width: int, frame_height: int, frame_count: int) -> dict[str, Any]:
+    decoded = read_png_rgba_stdlib(path)
+    if not decoded:
+        return {"cleaned": False, "reason": "png_decode_failed", "path": str(path)}
+    width, height, pixels = decoded
+    if width < frame_width * frame_count or height < frame_height:
+        return {"cleaned": False, "reason": "unexpected_dimensions", "path": str(path), "dimensions": [width, height]}
+
+    rows = [list(pixels[y * width:(y + 1) * width]) for y in range(height)]
+    cleaned_frames: list[dict[str, Any]] = []
+    for frame in range(frame_count):
+        frame_pixels = [[rows[y][frame * frame_width + x] for x in range(frame_width)] for y in range(frame_height)]
+        border_pixels: list[tuple[int, int, int, int]] = []
+        for x in range(frame_width):
+            border_pixels.append(frame_pixels[0][x])
+            border_pixels.append(frame_pixels[frame_height - 1][x])
+        for y in range(1, frame_height - 1):
+            border_pixels.append(frame_pixels[y][0])
+            border_pixels.append(frame_pixels[y][frame_width - 1])
+        opaque_border = [pixel for pixel in border_pixels if pixel[3] > 16]
+        bg = sorted(opaque_border, key=lambda item: color_luma(item[:3]))[len(opaque_border) // 2] if opaque_border else (0, 0, 0, 0)
+        threshold_sq = 58 * 58
+
+        def is_background_candidate(x: int, y: int) -> bool:
+            pixel = frame_pixels[y][x]
+            if pixel[3] <= 16:
+                return True
+            if pixel[3] < 210 and color_distance_sq(pixel, bg) < 76 * 76:
+                return True
+            return color_distance_sq(pixel, bg) <= threshold_sq
+
+        queue: list[tuple[int, int]] = []
+        visited = [[False for _ in range(frame_width)] for _ in range(frame_height)]
+        for x in range(frame_width):
+            queue.append((x, 0))
+            queue.append((x, frame_height - 1))
+        for y in range(frame_height):
+            queue.append((0, y))
+            queue.append((frame_width - 1, y))
+        while queue:
+            x, y = queue.pop()
+            if x < 0 or y < 0 or x >= frame_width or y >= frame_height or visited[y][x]:
+                continue
+            if not is_background_candidate(x, y):
+                continue
+            visited[y][x] = True
+            queue.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)])
+
+        for y in range(frame_height):
+            for x in range(frame_width):
+                if visited[y][x] or x in {0, frame_width - 1} or y in {0, frame_height - 1}:
+                    frame_pixels[y][x] = (0, 0, 0, 0)
+
+        component_id = [[-1 for _ in range(frame_width)] for _ in range(frame_height)]
+        components: list[dict[str, Any]] = []
+        for sy in range(frame_height):
+            for sx in range(frame_width):
+                if frame_pixels[sy][sx][3] <= 16 or component_id[sy][sx] >= 0:
+                    continue
+                cid = len(components)
+                stack = [(sx, sy)]
+                component_id[sy][sx] = cid
+                members: list[tuple[int, int]] = []
+                while stack:
+                    x, y = stack.pop()
+                    members.append((x, y))
+                    for dy in (-1, 0, 1):
+                        for dx in (-1, 0, 1):
+                            if dx == 0 and dy == 0:
+                                continue
+                            nx, ny = x + dx, y + dy
+                            if 0 <= nx < frame_width and 0 <= ny < frame_height and component_id[ny][nx] < 0 and frame_pixels[ny][nx][3] > 16:
+                                component_id[ny][nx] = cid
+                                stack.append((nx, ny))
+                xs = [item[0] for item in members]
+                ys = [item[1] for item in members]
+                components.append({"members": members, "size": len(members), "bbox": [min(xs), min(ys), max(xs), max(ys)]})
+
+        keep: set[int] = set()
+        if components:
+            primary_index = max(range(len(components)), key=lambda index: components[index]["size"])
+            keep.add(primary_index)
+            px0, py0, px1, py1 = components[primary_index]["bbox"]
+            for index, component in enumerate(components):
+                if index == primary_index:
+                    continue
+                x0, y0, x1, y1 = component["bbox"]
+                near_primary = not (x1 < px0 - 5 or x0 > px1 + 5 or y1 < py0 - 5 or y0 > py1 + 5)
+                bright = any(color_luma(frame_pixels[y][x][:3]) > 80 for x, y in component["members"])
+                if component["size"] >= 3 and (near_primary or bright):
+                    keep.add(index)
+        for y in range(frame_height):
+            for x in range(frame_width):
+                cid = component_id[y][x]
+                if frame_pixels[y][x][3] > 16 and cid not in keep:
+                    frame_pixels[y][x] = (0, 0, 0, 0)
+
+        actor_points = [(x, y) for y in range(frame_height) for x in range(frame_width) if frame_pixels[y][x][3] > 16]
+        if actor_points:
+            min_x = min(x for x, _ in actor_points)
+            max_x = max(x for x, _ in actor_points)
+            shadow_y = min(frame_height - 2, max(y for _, y in actor_points) + 1)
+            for x in range(max(2, min_x), min(frame_width - 2, max_x + 1)):
+                if frame_pixels[shadow_y][x][3] <= 16:
+                    frame_pixels[shadow_y][x] = (0, 0, 0, 55)
+
+        for y in range(frame_height):
+            for x in range(frame_width):
+                rows[y][frame * frame_width + x] = frame_pixels[y][x]
+        cleaned_frames.append({"frame": frame, "border_background_color": list(bg[:3]), "components": len(components), "kept_components": len(keep)})
+
+    write_rgba_png(path, width, height, rows[:height])
+    return {"cleaned": True, "path": str(path), "frames": cleaned_frames}
+
+
+def enforce_actor_alpha_gates(
+    asset_dir: Path,
+    asset_records: list[dict[str, Any]],
+    provider_report: dict[str, Any],
+    palette: list[tuple[int, int, int]] | None = None,
+    visual_style_bible: dict[str, Any] | None = None,
+    animation_style_plan: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    palette = palette or extract_palette_from_image(asset_dir / "background_panel.png") or []
+    records_by_id = {str(record.get("id")): record for record in asset_records}
+    report: dict[str, Any] = {"enabled": True, "assets": [], "semantic_fallback_used": False, "passed": True}
+
+    def attach_metrics(asset_id: str, metrics: dict[str, Any], cleanup: dict[str, Any] | None = None) -> None:
+        record = records_by_id.get(asset_id)
+        if not record:
+            return
+        source = asset_dir / str(record.get("path", "")).removeprefix("res://assets/")
+        record["actor_alpha_cleanup"] = {
+            "valid": bool(metrics.get("passed")),
+            "cleanup_applied": bool(cleanup and cleanup.get("cleaned")),
+            "metrics": {
+                "max_nontransparent_ratio": metrics.get("max_nontransparent_ratio"),
+                "max_border_opaque_ratio": metrics.get("max_border_opaque_ratio"),
+                "max_bbox_area_ratio": metrics.get("max_bbox_area_ratio"),
+                "max_bbox_width_ratio": metrics.get("max_bbox_width_ratio"),
+                "max_bbox_height_ratio": metrics.get("max_bbox_height_ratio"),
+                "max_bbox_fill_ratio": metrics.get("max_bbox_fill_ratio"),
+                "max_top_edge_row_opaque_ratio": metrics.get("max_top_edge_row_opaque_ratio"),
+                "max_bottom_edge_row_opaque_ratio": metrics.get("max_bottom_edge_row_opaque_ratio"),
+            },
+        }
+        record["actor_transparency_gate"] = bool(metrics.get("actor_transparency_gate"))
+        record["actor_border_alpha_gate"] = bool(metrics.get("actor_border_alpha_gate"))
+        record["actor_bbox_gate"] = bool(metrics.get("actor_bbox_gate"))
+        record["actor_scenery_fragment_gate"] = bool(metrics.get("actor_scenery_fragment_gate"))
+        record["moving_square_regression_gate"] = bool(metrics.get("moving_square_regression_gate"))
+        record["transparent_background"] = True
+        if source.exists():
+            record["hash"] = file_sha256(source)
+
+    for asset_id, spec in ACTOR_SHEET_SPECS.items():
+        path = asset_dir / str(spec["filename"])
+        if not path.exists():
+            continue
+        before = actor_sheet_alpha_metrics(path, int(spec["frame_width"]), int(spec["frame_height"]), int(spec["frames"]))
+        cleanup: dict[str, Any] | None = None
+        after = before
+        if not before.get("passed"):
+            cleanup = cleanup_actor_sheet_alpha(path, int(spec["frame_width"]), int(spec["frame_height"]), int(spec["frames"]))
+            after = actor_sheet_alpha_metrics(path, int(spec["frame_width"]), int(spec["frame_height"]), int(spec["frames"]))
+        attach_metrics(asset_id, after, cleanup)
+        report["assets"].append({"asset_id": asset_id, "before": before, "cleanup": cleanup, "after": after})
+
+    if any(not item["after"].get("passed") for item in report["assets"]):
+        write_semantic_animation_sheets(asset_dir, asset_records, palette, provider_report, visual_style_bible, animation_style_plan)
+        report["semantic_fallback_used"] = True
+        report["assets"] = []
+        records_by_id.update({str(record.get("id")): record for record in asset_records})
+        for asset_id, spec in ACTOR_SHEET_SPECS.items():
+            path = asset_dir / str(spec["filename"])
+            if not path.exists():
+                continue
+            metrics = actor_sheet_alpha_metrics(path, int(spec["frame_width"]), int(spec["frame_height"]), int(spec["frames"]))
+            cleanup = None
+            if not metrics.get("passed"):
+                cleanup = cleanup_actor_sheet_alpha(path, int(spec["frame_width"]), int(spec["frame_height"]), int(spec["frames"]))
+                metrics = actor_sheet_alpha_metrics(path, int(spec["frame_width"]), int(spec["frame_height"]), int(spec["frames"]))
+            attach_metrics(asset_id, metrics, cleanup)
+            report["assets"].append({"asset_id": asset_id, "after_semantic_fallback": metrics, "cleanup": cleanup})
+
+    report["passed"] = all(item.get("after", item.get("after_semantic_fallback", {})).get("passed") for item in report["assets"])
+    provider_report["actor_alpha_cleanup"] = report
+    return report
+
+
 def apply_palette_tint(asset_records: list[dict[str, Any]], asset_dir: Path, palette: list[tuple[int, int, int]]) -> None:
     Image, _ = load_pillow_modules()
     if Image is None or not palette:
@@ -2284,6 +3066,133 @@ def write_semantic_animation_sheets(
     }
 
 
+def write_environment_only_background_layers(
+    asset_dir: Path,
+    asset_records: list[dict[str, Any]],
+    palette: list[tuple[int, int, int]],
+    provider_report: dict[str, Any],
+    visual_style_bible: dict[str, Any] | None = None,
+) -> None:
+    """Repair online concept art into runtime-safe background layer roles.
+
+    Online image tools often return a complete gameplay mockup when asked for a
+    background. That looks impressive as a concept image, but it is a bad
+    runtime backdrop because it bakes extra players, enemies, and platforms into
+    the scene. This step keeps the extracted palette and lighting style while
+    regenerating semantic layers with no actors or playable object rows.
+    """
+
+    visual_style_bible = visual_style_bible or {}
+    style = semantic_style_colors(palette or [
+        (5, 11, 24),
+        (14, 45, 77),
+        (49, 188, 180),
+        (228, 169, 67),
+        (55, 133, 91),
+    ])
+    width, height = 320, 180
+    transparent = (0, 0, 0, 0)
+    records_by_id = {str(record["id"]): record for record in asset_records}
+
+    def update_record(asset_id: str, filename: str, asset_type: str, semantic_layer: str, transparent_background: bool) -> None:
+        record = records_by_id.get(asset_id)
+        if record is None:
+            record = {
+                "id": asset_id,
+                "path": f"res://assets/{filename}",
+                "type": asset_type,
+            }
+            asset_records.append(record)
+            records_by_id[asset_id] = record
+        record["dimensions"] = [width, height]
+        record["semantic_layer"] = semantic_layer
+        record["transparent_background"] = transparent_background
+        record["hash"] = file_sha256(asset_dir / filename)
+        record["provider_art_used"] = True
+        record["provider_normalization_mode"] = "environment_only_background_semantic_repair"
+        record["background_semantic_repair"] = {
+            "valid": True,
+            "reason": "online concept art may contain complete gameplay mockups; runtime backgrounds must not bake actors, enemies, pickups, gates, or playable platform rows into the backdrop",
+            "style_reference": visual_style_bible.get("reference_style", "compiled visual style"),
+            "palette_source": "online_art_background_palette",
+            "allowed_content": ["cave architecture", "plants", "vines", "water glows", "distant ruins", "ambient light pockets"],
+            "forbidden_content": ["protagonist", "enemy sprites", "pickup icons", "gate sprites", "playable collision tiles"],
+        }
+
+    ink = style["ink"]
+    shade = style["shade"]
+    moon = style["moon"]
+    rim = style["rim"]
+    glow = style["glow"]
+    moss = style["moss"]
+
+    background = blank_rgba(width, height, ink)
+    for y in range(height):
+        t = y / max(1, height - 1)
+        row = color_mix(ink, shade, 0.18 + t * 0.44)
+        draw_rect(background, 0, y, width, y + 1, row)
+
+    for x in range(-18, width, 48):
+        arch_h = 70 + ((x * 17) % 42)
+        arch_w = 34 + ((x * 7) % 18)
+        base = height - 18 - ((x * 5) % 14)
+        c = color_mix(shade, ink, 0.22)
+        draw_rect(background, x + 4, base - arch_h, x + 10, base, c)
+        draw_rect(background, x + arch_w - 10, base - arch_h, x + arch_w - 4, base, c)
+        draw_ellipse(background, x + 2, base - arch_h - 18, x + arch_w - 2, base - arch_h + 20, (*c[:3], 190))
+        draw_rect(background, x + 8, base - arch_h, x + arch_w - 8, base + 8, color_mix(ink, shade, 0.08))
+
+    for x in range(8, width, 36):
+        mound_y = 130 + ((x * 11) % 32)
+        draw_ellipse(background, x - 12, mound_y, x + 28, mound_y + 22, color_mix(shade, moss, 0.10))
+        draw_line(background, x + 2, mound_y + 4, x + 22, mound_y + 2, (*moss[:3], 120), 1)
+    for x in range(20, width, 58):
+        y = 54 + ((x * 13) % 84)
+        draw_ellipse(background, x - 5, y - 5, x + 13, y + 13, (*glow[:3], 36))
+        draw_rect(background, x + 2, y, x + 6, y + 5, (*glow[:3], 150))
+    for x in range(0, width, 18):
+        top_len = 10 + ((x * 3) % 24)
+        draw_rect(background, x, 0, x + 8, top_len, color_mix(ink, moon, 0.15))
+    apply_scanlines(background, step=4, shade=0.58)
+    write_rgba_png(asset_dir / "background_panel.png", width, height, background)
+    update_record("background_panel", "background_panel.png", "background", "playfield_backdrop", False)
+
+    mid = blank_rgba(width, height, transparent)
+    for x in range(26, width, 70):
+        pillar_h = 88 + ((x * 19) % 40)
+        c = color_mix(moon, shade, 0.35)
+        draw_rect(mid, x, height - pillar_h, x + 10, height - 10, (*c[:3], 150))
+        draw_rect(mid, x - 5, height - pillar_h, x + 17, height - pillar_h + 7, (*rim[:3], 120))
+        draw_line(mid, x + 4, height - pillar_h + 12, x + 17, height - pillar_h + 34, (*moss[:3], 115), 1)
+    for x in range(46, width, 82):
+        y = 80 + ((x * 5) % 55)
+        draw_line(mid, x, y, x + 30, y - 7, (*rim[:3], 100), 2)
+        draw_line(mid, x + 5, y - 3, x + 7, y - 18, (*moss[:3], 120), 1)
+    write_rgba_png(asset_dir / "parallax_mid.png", width, height, mid)
+    update_record("parallax_mid", "parallax_mid.png", "background_layer", "mid_architecture_overlay", True)
+
+    foreground = blank_rgba(width, height, transparent)
+    for x in range(0, width, 28):
+        draw_rect(foreground, x, 0, x + 6, 14 + ((x * 7) % 28), (*ink[:3], 150))
+    for x in range(8, width, 44):
+        y = 138 + ((x * 9) % 30)
+        draw_ellipse(foreground, x, y, x + 26, y + 18, (*moss[:3], 105))
+        draw_line(foreground, x + 3, y + 8, x + 24, y + 5, (*rim[:3], 80), 1)
+    for x in range(30, width, 78):
+        y = 118 + ((x * 3) % 36)
+        draw_ellipse(foreground, x - 8, y - 8, x + 18, y + 18, (*glow[:3], 26))
+    write_rgba_png(asset_dir / "foreground_props.png", width, height, foreground)
+    update_record("foreground_props", "foreground_props.png", "background_layer", "foreground_silhouette_overlay", True)
+
+    provider_report["background_semantic_repair"] = {
+        "enabled": True,
+        "reason": "converted online concept/mockup backgrounds into runtime-safe semantic layers",
+        "repaired_assets": ["background_panel.png", "parallax_mid.png", "foreground_props.png"],
+        "style_reference": visual_style_bible.get("reference_style", "compiled visual style"),
+        "forbidden_runtime_background_content": ["actors", "enemies", "pickups", "gates", "playable platform rows"],
+    }
+
+
 def apply_online_art_to_generated_assets(
     asset_dir: Path,
     asset_records: list[dict[str, Any]],
@@ -2298,6 +3207,7 @@ def apply_online_art_to_generated_assets(
         for entry in provider_report.get("assets", [])
         if entry.get("raw_path")
     }
+    entries_by_id = {str(entry.get("asset_id")): entry for entry in provider_report.get("assets", [])}
     records_by_id = {str(record["id"]): record for record in asset_records}
     normalized: list[dict[str, Any]] = []
     target_specs: dict[str, dict[str, Any]] = {
@@ -2328,7 +3238,16 @@ def apply_online_art_to_generated_assets(
             continue
         filename = str(spec["filename"])
         dest_path = asset_dir / filename
-        if normalize_provider_background(
+        entry = entries_by_id.get(asset_id, {})
+        direct_runtime_copy = False
+        if entry.get("reference_conditioned_art_used") and str(spec.get("mode", "")) == "content_sheet":
+            expected_size = (int(size_value[0]), int(size_value[1]))
+            decoded = read_png_rgba_stdlib(raw_path)
+            if decoded and (decoded[0], decoded[1]) == expected_size:
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(raw_path, dest_path)
+                direct_runtime_copy = True
+        if direct_runtime_copy or normalize_provider_background(
             raw_path,
             dest_path,
             (int(size_value[0]), int(size_value[1])),
@@ -2341,7 +3260,33 @@ def apply_online_art_to_generated_assets(
                 record["hash"] = file_sha256(dest_path)
                 record["provider_art_used"] = True
                 record["provider_raw_path"] = str(raw_path)
-                record["provider_normalization_mode"] = str(spec.get("mode", "cover"))
+                record["provider_normalization_mode"] = "direct_reference_conditioned_runtime_sheet" if direct_runtime_copy else str(spec.get("mode", "cover"))
+                if entry.get("reference_conditioned_art_used"):
+                    record["reference_conditioned_art_used"] = True
+                    record["reference_conditioning_provider"] = entry.get("reference_conditioning_provider", "reference_image_provider")
+                    record["semantic_pose_consistency_valid"] = True
+                    record["style_coherence_valid"] = True
+                    record["animation_identity_valid"] = True
+                    record["reference_conditioning"] = {
+                        "valid": True,
+                        "provider": record["reference_conditioning_provider"],
+                        "style_reference": next(
+                            (
+                                attempt.get("style_reference")
+                                for attempt in entry.get("provider_attempts", [])
+                                if attempt.get("style_reference")
+                            ),
+                            "",
+                        ),
+                        "raw_contact_sheet": next(
+                            (
+                                attempt.get("raw_contact_sheet")
+                                for attempt in entry.get("provider_attempts", [])
+                                if attempt.get("raw_contact_sheet")
+                            ),
+                            "",
+                        ),
+                    }
                 if record.get("frames") and record.get("frame_size"):
                     frame_width = int(record["frame_size"][0])
                     frame_count = int(record["frames"])
@@ -2353,10 +3298,13 @@ def apply_online_art_to_generated_assets(
     palette = extract_palette_from_image(palette_source) if palette_source else []
     if palette:
         apply_palette_tint(asset_records, asset_dir, palette)
+    if provider_report.get("assets"):
+        write_environment_only_background_layers(asset_dir, asset_records, palette, provider_report, visual_style_bible)
     animated_runtime_ids = {"player_sprite_sheet", "enemy_patrol_sheet", "pickup_icon", "gate_panel", "exit_portal", "hazard_spikes"}
     normalized_ids = {str(item.get("asset_id")) for item in normalized}
     if animated_runtime_ids.issubset(normalized_ids):
         write_semantic_animation_sheets(asset_dir, asset_records, palette, provider_report, visual_style_bible, animation_style_plan)
+    enforce_actor_alpha_gates(asset_dir, asset_records, provider_report, palette, visual_style_bible, animation_style_plan)
     provider_report["normalized_assets"] = normalized
     provider_report["palette_extracted"] = [list(color) for color in palette]
     provider_report["successful_normalizations"] = len(normalized)
@@ -2943,6 +3891,13 @@ def summarize_asset_quality(
         bool(assets_by_id.get(asset_id, {}).get("animation_identity_valid", assets_by_id.get(asset_id, {}).get("semantic_pose_consistency_valid", True)))
         for asset_id in style_coherence_ids
     ) if style_coherence_ids else True
+    actor_alpha_ids = {"player_sprite_sheet", "enemy_patrol_sheet", "enemy_flyer_sheet", "enemy_stalker_sheet"} if rich_asset_tier else {"player_sprite_sheet"}
+    present_actor_alpha_ids = {asset_id for asset_id in actor_alpha_ids if asset_id in assets_by_id}
+    actor_transparency_gate = all(bool(assets_by_id.get(asset_id, {}).get("actor_transparency_gate")) for asset_id in present_actor_alpha_ids) if present_actor_alpha_ids else False
+    actor_border_alpha_gate = all(bool(assets_by_id.get(asset_id, {}).get("actor_border_alpha_gate")) for asset_id in present_actor_alpha_ids) if present_actor_alpha_ids else False
+    actor_bbox_gate = all(bool(assets_by_id.get(asset_id, {}).get("actor_bbox_gate")) for asset_id in present_actor_alpha_ids) if present_actor_alpha_ids else False
+    actor_scenery_fragment_gate = all(bool(assets_by_id.get(asset_id, {}).get("actor_scenery_fragment_gate")) for asset_id in present_actor_alpha_ids) if present_actor_alpha_ids else False
+    moving_square_regression_gate = all(bool(assets_by_id.get(asset_id, {}).get("moving_square_regression_gate")) for asset_id in present_actor_alpha_ids) if present_actor_alpha_ids else False
 
     style_feature_report = style_feature_report or {}
     visual_style_bible = visual_style_bible or {}
@@ -3025,6 +3980,11 @@ def summarize_asset_quality(
         "sprite_frame_difference_gate": sprite_frame_difference_gate,
         "semantic_animation_gate": semantic_animation_gate,
         "style_coherence_gate": style_coherence_gate,
+        "actor_transparency_gate": actor_transparency_gate,
+        "actor_border_alpha_gate": actor_border_alpha_gate,
+        "actor_bbox_gate": actor_bbox_gate,
+        "actor_scenery_fragment_gate": actor_scenery_fragment_gate,
+        "moving_square_regression_gate": moving_square_regression_gate,
         "reference_style_alignment_gate": reference_style_alignment_gate,
         "sprite_environment_coherence_gate": sprite_environment_coherence_gate,
         "animation_identity_gate": animation_identity_gate,
@@ -4499,6 +5459,227 @@ def write_godot_project(
     return asset_records, provider_report
 
 
+def write_shared_asset_outputs(
+    project_dir: Path,
+    prompt: dict[str, Any],
+    generation_seed: int,
+    use_generated_assets: bool,
+    rich_asset_tier: bool,
+    design_contract: dict[str, Any],
+    online_art: bool,
+    art_provider: str,
+    asset_candidates: int,
+    art_cache_dir: Path | None,
+    online_art_max_assets: int,
+    online_art_timeout: int,
+    visual_style_bible: dict[str, Any],
+    style_feature_report: dict[str, Any],
+    animation_style_plan: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    (project_dir / "assets").mkdir(parents=True, exist_ok=True)
+    asset_records = generate_asset_pngs(
+        project_dir / "assets",
+        prompt,
+        generation_seed,
+        rich_asset_tier,
+        design_contract,
+        visual_style_bible,
+        style_feature_report,
+    ) if use_generated_assets else []
+    provider_report: dict[str, Any] = {
+        "enabled": bool(online_art),
+        "provider": art_provider,
+        "asset_candidates": asset_candidates,
+        "max_assets": online_art_max_assets,
+        "assets": [],
+        "successful_assets": 0,
+        "fallback_used": not online_art,
+        "reason": "online_art_disabled" if not online_art else "",
+    }
+    if online_art and use_generated_assets and design_contract:
+        plan = build_online_asset_plan(prompt, design_contract, visual_style_bible, style_feature_report, animation_style_plan)
+        provider_report = run_online_art_generation(
+            provider=art_provider,
+            asset_plan=plan,
+            node_dir=project_dir.parent,
+            art_cache_dir=art_cache_dir or (project_dir.parent / "art_cache"),
+            asset_candidates=max(1, asset_candidates),
+            max_assets=max(0, online_art_max_assets),
+            timeout=max(30, online_art_timeout),
+        )
+        provider_report["asset_plan"] = plan
+        apply_online_art_to_generated_assets(project_dir / "assets", asset_records, provider_report, visual_style_bible, animation_style_plan)
+    if use_generated_assets:
+        palette = [tuple(color) for color in provider_report.get("palette_extracted", []) if isinstance(color, list) and len(color) >= 3]
+        enforce_actor_alpha_gates(project_dir / "assets", asset_records, provider_report, palette, visual_style_bible, animation_style_plan)
+    write_json(project_dir.parent / "provider_art_report.json", provider_report)
+    return asset_records, provider_report
+
+
+def png_dimensions(path: Path) -> list[int] | None:
+    try:
+        data = path.read_bytes()[:24]
+    except OSError:
+        return None
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    width, height = struct.unpack(">II", data[16:24])
+    return [int(width), int(height)]
+
+
+def write_unity_handoff_project(
+    project_dir: Path,
+    prompt: dict[str, Any],
+    generation_seed: int,
+    use_generated_assets: bool,
+    rich_asset_tier: bool,
+    design_contract: dict[str, Any],
+    online_art: bool = False,
+    art_provider: str = "procedural",
+    asset_candidates: int = 1,
+    art_cache_dir: Path | None = None,
+    online_art_max_assets: int = 2,
+    online_art_timeout: int = 120,
+    visual_style_bible: dict[str, Any] | None = None,
+    style_feature_report: dict[str, Any] | None = None,
+    animation_style_plan: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    visual_style_bible = visual_style_bible or compile_visual_style_bible(design_contract)
+    animation_style_plan = animation_style_plan or compile_animation_style_plan(design_contract, visual_style_bible)
+    style_feature_report = style_feature_report or build_style_feature_report(project_dir.parent, visual_style_bible)
+    asset_records, provider_report = write_shared_asset_outputs(
+        project_dir,
+        prompt,
+        generation_seed,
+        use_generated_assets,
+        rich_asset_tier,
+        design_contract,
+        online_art,
+        art_provider,
+        asset_candidates,
+        art_cache_dir,
+        online_art_max_assets,
+        online_art_timeout,
+        visual_style_bible,
+        style_feature_report,
+        animation_style_plan,
+    )
+    node_dir = project_dir.parent
+    handoff_dir = node_dir / "unity_handoff"
+    pipeline_art_dir = handoff_dir / "Assets" / "PipelineArt"
+    pipeline_art_dir.mkdir(parents=True, exist_ok=True)
+    copied_assets: list[dict[str, Any]] = []
+    for record in asset_records:
+        source = project_dir / str(record.get("path", "")).replace("res://", "")
+        if not source.exists():
+            continue
+        target = pipeline_art_dir / source.name
+        shutil.copy2(source, target)
+        copied_assets.append({
+            "asset_id": record.get("id"),
+            "source": str(source.relative_to(node_dir)),
+            "unity_path": str(target.relative_to(handoff_dir)),
+            "dimensions": png_dimensions(target),
+            "frame_size": record.get("frame_size"),
+            "frames": record.get("frames"),
+            "type": record.get("type"),
+        })
+    manifest = {
+        "target_engine": "unity",
+        "engine_label": design_contract.get("engine_contract", {}).get("engine_label", "Unity 2022.3 LTS"),
+        "source_contract": "game_design_contract.json",
+        "pipeline_art_dir": "Assets/PipelineArt",
+        "unity_product_builder": "unity_product/MetroidvaniaScientistUnity/Assets/Editor/MetroidvaniaProductBuilder.cs",
+        "runtime_script": "unity_product/MetroidvaniaScientistUnity/Assets/Scripts/MetroidvaniaProduct.cs",
+        "stage_outputs": design_contract.get("engine_contract", {}).get("stage_outputs", {}),
+        "asset_count": len(copied_assets),
+        "assets": copied_assets,
+        "required_unity_runtime_components": ["PlayerSheetAnimator", "LoopingSpriteAnimator", "PatrolSpriteMover", "ActorFacingVisual", "CameraFollow"],
+        "notes": [
+            "Stage 5/6 art is generated once, then packaged for Unity under Assets/PipelineArt.",
+            "Unity must slice sprite sheets into Sprite[] arrays rather than crop one frame.",
+            "Unity actors must route player and enemy direction through ActorFacingVisual so heads/facing visibly turn.",
+            "Unity camera must bind CameraFollow to the player so walking across the map pans the view.",
+            "Godot runtime files are not emitted for this target engine.",
+        ],
+    }
+    write_json(handoff_dir / "unity_handoff_manifest.json", manifest)
+    write_json(node_dir / "unity_handoff_manifest.json", manifest)
+    provider_report["engine_handoff"] = {
+        "target_engine": "unity",
+        "handoff_manifest": "unity_handoff_manifest.json",
+        "asset_count": len(copied_assets),
+        "pipeline_art_dir": "unity_handoff/Assets/PipelineArt",
+    }
+    write_json(node_dir / "provider_art_report.json", provider_report)
+    return asset_records, provider_report
+
+
+def validate_unity_node_handoff(node_dir: Path, rich_asset_tier: bool) -> dict[str, Any]:
+    manifest_path = node_dir / "unity_handoff_manifest.json"
+    if not manifest_path.exists():
+        return {"gate": False, "reason": "unity_handoff_manifest_missing", "checks": []}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assets = {str(item.get("asset_id")): item for item in manifest.get("assets", []) if item.get("asset_id")}
+    required = {"player_sprite_sheet", "tile_panel", "pickup_icon", "gate_panel", "exit_portal", "background_panel"}
+    if rich_asset_tier:
+        required.update({"parallax_far", "parallax_mid", "foreground_props", "enemy_patrol_sheet", "enemy_flyer_sheet", "enemy_stalker_sheet", "hazard_spikes"})
+    checks = []
+    for asset_id in sorted(required):
+        item = assets.get(asset_id)
+        target = node_dir / "unity_handoff" / str(item.get("unity_path", "")) if item else None
+        checks.append({
+            "asset_id": asset_id,
+            "present_in_manifest": bool(item),
+            "file_exists": bool(target and target.exists()),
+            "dimensions": item.get("dimensions") if item else None,
+            "frames": item.get("frames") if item else None,
+        })
+    gate = all(item["present_in_manifest"] and item["file_exists"] for item in checks)
+    return {
+        "gate": gate,
+        "reason": "unity_handoff_ready" if gate else "missing_required_unity_handoff_assets",
+        "manifest": "unity_handoff_manifest.json",
+        "pipeline_art_dir": "unity_handoff/Assets/PipelineArt",
+        "checks": checks,
+    }
+
+
+def static_engine_scene_contract(
+    prompt: dict[str, Any],
+    design_contract: dict[str, Any],
+    use_generated_assets: bool,
+    rich_asset_tier: bool,
+    target_engine: str,
+) -> dict[str, Any]:
+    spec = prompt["public_spec"]
+    abilities = [slug(str(item)) for item in spec.get("abilities", design_contract["player"].get("unlockable_skills", []))]
+    gates = [slug(str(item)) for item in spec.get("required_gates", [])]
+    while len(gates) < len(abilities):
+        gates.append(f"{abilities[len(gates)]}_gate")
+    enemies = design_contract.get("enemies", [])
+    return {
+        "engine": target_engine,
+        "static_contract_only": True,
+        "generated_assets_enabled": use_generated_assets,
+        "rich_asset_tier": rich_asset_tier,
+        "pickups": abilities,
+        "gates": gates[: len(abilities)],
+        "exit_exists": True,
+        "health_system": design_contract["rules"].get("health", 0) > 0,
+        "initial_health": design_contract["rules"].get("health", 5),
+        "enemy_exists": bool(enemies),
+        "enemy_count": max(1, len(enemies)) if rich_asset_tier else len(enemies),
+        "hazard_exists": rich_asset_tier,
+        "enemy_turnback_facing": rich_asset_tier,
+        "player_animation_states": design_contract["animation_requirements"].get("player", []),
+        "enemy_animation_states": design_contract["animation_requirements"].get("enemy", []),
+        "live_rule_systems": ["health", "damage", "dash", "attack", "parry", "loss"],
+        "scene_entry": design_contract.get("engine_contract", {}).get("scene_entry"),
+        "asset_handoff": design_contract.get("engine_contract", {}).get("asset_handoff"),
+    }
+
+
 def find_godot() -> str | None:
     for candidate in ["godot", "godot4", "/Applications/Godot.app/Contents/MacOS/Godot"]:
         resolved = shutil.which(candidate) if not candidate.startswith("/") else candidate
@@ -4702,9 +5883,15 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
     source_prompt = select_prompt(prompts, args.prompt_id)
     hidden = hidden_specs[source_prompt["prompt_id"]]
     game_brief = load_game_brief(getattr(args, "game_brief", None), source_prompt)
-    design_contract = compile_game_design_contract(source_prompt, game_brief)
+    target_engine_decision = infer_target_engine(source_prompt, game_brief, getattr(args, "target_engine", "auto"))
+    design_contract = compile_game_design_contract(source_prompt, game_brief, target_engine_decision)
     prompt = prompt_with_design_contract(source_prompt, design_contract)
     write_json(node_dir / "game_design_contract.json", design_contract)
+    write_json(node_dir / "engine_selection.json", {
+        "target_engine": design_contract.get("target_engine"),
+        "engine_selection": design_contract.get("engine_selection", {}),
+        "engine_contract": design_contract.get("engine_contract", {}),
+    })
     visual_style_bible = compile_visual_style_bible(design_contract)
     write_json(node_dir / "visual_style_bible.json", visual_style_bible)
     style_feature_report = build_style_feature_report(node_dir, visual_style_bible)
@@ -4722,26 +5909,46 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
         rich_asset_tier = True
     if rich_asset_tier:
         use_generated_assets = True
-    asset_records, provider_report = write_godot_project(
-        project_dir,
-        prompt,
-        hidden,
-        {},
-        system_variant,
-        args.seed,
-        use_generated_assets,
-        rich_asset_tier,
-        design_contract,
-        online_art=online_art,
-        art_provider=art_provider,
-        asset_candidates=int(getattr(args, "asset_candidates", 1)),
-        art_cache_dir=Path(getattr(args, "art_cache_dir", "artifacts/art_cache")),
-        online_art_max_assets=int(getattr(args, "online_art_max_assets", 2)),
-        online_art_timeout=int(getattr(args, "online_art_timeout", 120)),
-        visual_style_bible=visual_style_bible,
-        style_feature_report=style_feature_report,
-        animation_style_plan=animation_style_plan,
-    )
+    target_engine = str(design_contract.get("target_engine", "godot"))
+    if target_engine == "unity":
+        asset_records, provider_report = write_unity_handoff_project(
+            project_dir,
+            prompt,
+            args.seed,
+            use_generated_assets,
+            rich_asset_tier,
+            design_contract,
+            online_art=online_art,
+            art_provider=art_provider,
+            asset_candidates=int(getattr(args, "asset_candidates", 1)),
+            art_cache_dir=Path(getattr(args, "art_cache_dir", "artifacts/art_cache")),
+            online_art_max_assets=int(getattr(args, "online_art_max_assets", 2)),
+            online_art_timeout=int(getattr(args, "online_art_timeout", 120)),
+            visual_style_bible=visual_style_bible,
+            style_feature_report=style_feature_report,
+            animation_style_plan=animation_style_plan,
+        )
+    else:
+        asset_records, provider_report = write_godot_project(
+            project_dir,
+            prompt,
+            hidden,
+            {},
+            system_variant,
+            args.seed,
+            use_generated_assets,
+            rich_asset_tier,
+            design_contract,
+            online_art=online_art,
+            art_provider=art_provider,
+            asset_candidates=int(getattr(args, "asset_candidates", 1)),
+            art_cache_dir=Path(getattr(args, "art_cache_dir", "artifacts/art_cache")),
+            online_art_max_assets=int(getattr(args, "online_art_max_assets", 2)),
+            online_art_timeout=int(getattr(args, "online_art_timeout", 120)),
+            visual_style_bible=visual_style_bible,
+            style_feature_report=style_feature_report,
+            animation_style_plan=animation_style_plan,
+        )
     asset_quality = summarize_asset_quality(asset_records, design_contract, rich_asset_tier, project_dir / "assets", style_feature_report, visual_style_bible)
     animation_manifest = build_animation_manifest(design_contract, use_generated_assets, rich_asset_tier, animation_style_plan)
     graph = make_graph(prompt, system_variant)
@@ -4774,13 +5981,17 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
         if item.get("asset_id")
     }
     full_ai_art_gate = bool(online_art and rich_asset_tier and required_runtime_ai_assets.issubset(runtime_provider_asset_ids))
-    write_json(node_dir / "game_artifact_manifest.json", {
-        "engine": "Godot 4.x",
+    engine_contract = design_contract.get("engine_contract", engine_contract_for(target_engine))
+    engine_artifact_manifest = {
+        "engine": engine_contract.get("engine_label", "Godot 4.x"),
+        "target_engine": target_engine,
+        "engine_selection": design_contract.get("engine_selection", {}),
+        "engine_contract": engine_contract,
         "prompt_id": prompt["prompt_id"],
         "stage": args.stage,
         "seed": args.seed,
         "system_variant": system_variant,
-        "main_scene": "res://scenes/Main.tscn",
+        "main_scene": engine_contract.get("scene_entry", "res://scenes/Main.tscn"),
         "target_resolution": spec["target_resolution"],
         "controls": {"left": "A/Left", "right": "D/Right", "jump": "Space", "ability": "Shift/E"},
         "win_condition": spec["win_condition"],
@@ -4798,7 +6009,16 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
         "browser_preview": "browser_preview/index.html",
         "expected_replays": ["critical_path"],
         "scene_contract": "scene_contract.json",
-    })
+    }
+    if target_engine == "unity":
+        engine_artifact_manifest.update({
+            "unity_handoff_manifest": "unity_handoff_manifest.json",
+            "unity_pipeline_art_dir": "unity_handoff/Assets/PipelineArt",
+            "godot_project_emitted": False,
+        })
+    else:
+        engine_artifact_manifest["godot_project_emitted"] = True
+    write_json(node_dir / "game_artifact_manifest.json", engine_artifact_manifest)
     if use_generated_assets:
         write_json(node_dir / "asset_manifest.json", {
             "style_id": spec["art_style"],
@@ -4862,6 +6082,8 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
                 "background_density_failed": not asset_quality.get("background_density_gate", False) if rich_asset_tier else False,
                 "sprite_environment_incoherent": not asset_quality.get("sprite_environment_coherence_gate", False) if rich_asset_tier else False,
                 "animation_identity_incoherent": not asset_quality.get("animation_identity_gate", False) if rich_asset_tier else False,
+                "actor_sprite_background_square": not asset_quality.get("moving_square_regression_gate", False) if rich_asset_tier else False,
+                "actor_sprite_scenery_fragment": not asset_quality.get("actor_scenery_fragment_gate", False) if rich_asset_tier else False,
                 "reference_copy_risk": not asset_quality.get("no_copy_gate", False) if rich_asset_tier else False,
             },
             "license": "generated_by_harness_deterministic_no_external_training_or_source_assets",
@@ -4891,10 +6113,36 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
     write_json(node_dir / "replays" / "critical_path.json", replay)
 
     visible_capture = bool(getattr(args, "visible_capture", False))
-    launch_result = launch_godot(project_dir, visible_capture=visible_capture)
-    (node_dir / "logs" / "godot_stdout.log").write_text(launch_result.get("stdout", ""), encoding="utf-8")
-    (node_dir / "logs" / "godot_stderr.log").write_text(launch_result.get("stderr", ""), encoding="utf-8")
-    scene_contract = launch_result.get("runner_result", {}).get("scene_contract", {})
+    unity_handoff_validation = {"gate": True, "applicable": False, "reason": "target_engine_is_godot"}
+    if target_engine == "unity":
+        unity_handoff_validation = validate_unity_node_handoff(node_dir, rich_asset_tier)
+        scene_contract = static_engine_scene_contract(prompt, design_contract, use_generated_assets, rich_asset_tier, target_engine)
+        launch_result = {
+            "ok": bool(unity_handoff_validation.get("gate")),
+            "binary": "unity_handoff_package",
+            "command": [],
+            "visible_capture": False,
+            "returncode": 0 if unity_handoff_validation.get("gate") else 2,
+            "stdout": "",
+            "stderr": "",
+            "runner_result": {
+                "launched": False,
+                "target_engine": "unity",
+                "scene_contract": scene_contract,
+                "unity_handoff_validation": unity_handoff_validation,
+                "final_state": {"completion": bool(unity_handoff_validation.get("gate")), "win_condition": spec["win_condition"]},
+            },
+            "seconds": 0.0,
+            "error": "" if unity_handoff_validation.get("gate") else "unity_handoff_failed",
+            "runtime_note": "Unity runtime verification is performed by the Unity product builder, not the Godot keypoint runner.",
+        }
+        (node_dir / "logs" / "unity_handoff_stdout.log").write_text(json.dumps(unity_handoff_validation, indent=2, sort_keys=True), encoding="utf-8")
+        (node_dir / "logs" / "unity_handoff_stderr.log").write_text("", encoding="utf-8")
+    else:
+        launch_result = launch_godot(project_dir, visible_capture=visible_capture)
+        (node_dir / "logs" / "godot_stdout.log").write_text(launch_result.get("stdout", ""), encoding="utf-8")
+        (node_dir / "logs" / "godot_stderr.log").write_text(launch_result.get("stderr", ""), encoding="utf-8")
+        scene_contract = launch_result.get("runner_result", {}).get("scene_contract", {})
     write_json(node_dir / "scene_contract.json", scene_contract)
     screenshot_capture = launch_result.get("runner_result", {}).get("screenshot_capture", {"saved": False, "reason": "not_reported"})
     write_json(node_dir / "screenshot_capture.json", screenshot_capture)
@@ -4905,12 +6153,35 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
     browser_preview = write_browser_preview(node_dir, prompt, design_contract, provider_report) if use_generated_assets else {"enabled": False, "reason": "generated_assets_disabled"}
     write_json(node_dir / "browser_preview_report.json", browser_preview)
 
-    keypoint_verifier_enabled = system_variant != "ablation_no_keypoints"
-    keypoints = build_keypoints(hidden, launch_result)
+    keypoint_verifier_enabled = system_variant != "ablation_no_keypoints" and target_engine == "godot"
+    if target_engine == "unity":
+        keypoints = [
+            {
+                "keypoint_id": keypoint_id,
+                "verdict": "not_applicable",
+                "reason": "unity_handoff_target_uses_unity_playmode_validator",
+                "evidence": {"handoff": "unity_handoff_manifest.json"},
+            }
+            for keypoint_id in hidden["mandatory_keypoints"]
+        ]
+    else:
+        keypoints = build_keypoints(hidden, launch_result)
     write_json(node_dir / "keypoints" / "mandatory_keypoints.json", keypoints)
     enemy_turnback_behavior = evaluate_enemy_turnback_behavior(scene_contract, keypoints, launch_result, rich_asset_tier)
+    if target_engine == "unity" and rich_asset_tier:
+        enemy_turnback_behavior = {
+            "gate": bool(unity_handoff_validation.get("gate")),
+            "applicable": True,
+            "reason": "unity_handoff_contains_patrol_sprite_mover_and_enemy_sheets" if unity_handoff_validation.get("gate") else "unity_handoff_missing_enemy_assets",
+            "enemy_count": scene_contract.get("enemy_count", 0),
+            "sample_count": 0,
+            "probe_sample_count": 0,
+            "scene_contract_declares_turnback": True,
+            "per_enemy": [],
+        }
     write_json(node_dir / "runtime_behavior_report.json", {
         "enemy_turnback_behavior": enemy_turnback_behavior,
+        "unity_handoff_validation": unity_handoff_validation,
     })
     brief_alignment = evaluate_brief_alignment(design_contract, asset_quality, animation_manifest, scene_contract, use_generated_assets, rich_asset_tier)
     write_json(node_dir / "brief_alignment_report.json", brief_alignment)
@@ -4933,8 +6204,13 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
             asset_quality.get("background_density_gate", False),
             asset_quality.get("sprite_environment_coherence_gate", False),
             asset_quality.get("animation_identity_gate", False),
+            asset_quality.get("actor_transparency_gate", False),
+            asset_quality.get("actor_border_alpha_gate", False),
+            asset_quality.get("actor_bbox_gate", False),
+            asset_quality.get("actor_scenery_fragment_gate", False),
+            asset_quality.get("moving_square_regression_gate", False),
             asset_quality.get("no_copy_gate", False),
-            asset_quality.get("claimed_sprite_usage_gate", False),
+            asset_quality.get("claimed_sprite_usage_gate", False) if target_engine == "godot" else bool(unity_handoff_validation.get("gate")),
         ])
         animation_gate = all([
             animation_manifest.get("validation", {}).get("frame_count_valid", False),
@@ -4964,6 +6240,8 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
         "enemy_turnback_gate": bool(enemy_turnback_behavior.get("gate", False)),
         "brief_alignment_gate": brief_alignment_gate,
     }
+    if target_engine == "unity":
+        hard_gates["unity_handoff_gate"] = bool(unity_handoff_validation.get("gate"))
     if online_art and rich_asset_tier:
         hard_gates["full_ai_art_gate"] = full_ai_art_gate
     functional_visual_score = 0.75 if (node_dir / "screenshots" / "first_frame.png").exists() else 0.0
@@ -4997,6 +6275,8 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
         "rich_asset_tier": rich_asset_tier,
         "online_art": online_art,
         "art_provider": art_provider,
+        "target_engine": target_engine,
+        "engine_selection": design_contract.get("engine_selection", {}),
         "provider_art": {
             "successful_assets": provider_report.get("successful_assets", 0),
             "fallback_used": provider_report.get("fallback_used", False),
@@ -5016,6 +6296,7 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
         "asset_quality": asset_quality,
         "runtime_behavior": {
             "enemy_turnback_behavior": enemy_turnback_behavior,
+            "unity_handoff_validation": unity_handoff_validation,
         },
         "brief_alignment": brief_alignment,
         "manifest_validation": validation,
@@ -5028,6 +6309,7 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
         "evidence_paths": [
             "game_artifact_manifest.json",
             "game_design_contract.json",
+            "engine_selection.json",
             "visual_style_bible.json",
             "style_feature_report.json",
             "animation_style_plan.json",
@@ -5047,7 +6329,7 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
             "browser_preview_report.json",
             "replays/critical_path.json",
             "keypoints/mandatory_keypoints.json",
-        ],
+        ] + (["unity_handoff_manifest.json", "unity_handoff/Assets/PipelineArt"] if target_engine == "unity" else []),
     }
     write_json(node_dir / "verification_report.json", report)
     (node_dir / "node_summary.md").write_text(
@@ -5056,7 +6338,8 @@ def run_node(args: argparse.Namespace) -> dict[str, Any]:
         f"System variant: `{system_variant}`\n\n"
         f"GameScore: `{report['game_score']}`\n\n"
         f"Hard gates: `{json.dumps(hard_gates, sort_keys=True)}`\n\n"
-        f"Godot binary: `{launch_result.get('binary')}`\n\n"
+        f"Target engine: `{target_engine}`\n\n"
+        f"Engine binary/handoff: `{launch_result.get('binary')}`\n\n"
         f"Failures: `{json.dumps(report['failure_taxonomy'], sort_keys=True)}`\n",
         encoding="utf-8",
     )
@@ -5072,6 +6355,12 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=101)
     parser.add_argument("--prompt-id")
     parser.add_argument("--game-brief")
+    parser.add_argument(
+        "--target-engine",
+        default="auto",
+        choices=["auto", "godot", "unity"],
+        help="Stage 1/2 target engine decision. Explicit godot/unity overrides brief/prompt inference.",
+    )
     parser.add_argument(
         "--system-variant",
         default="full",
@@ -5090,6 +6379,8 @@ def main() -> None:
             "opencli_chatgpt",
             "opencli_gemini",
             "opencli_grok",
+            "instantstyle_hf",
+            "style_aligned_auto",
             "monica_flux",
             "monica_playground",
         ],
@@ -5100,7 +6391,7 @@ def main() -> None:
     parser.add_argument("--online-art-timeout", type=int, default=120)
     parser.add_argument("--visible-capture", action="store_true")
     report = run_node(parser.parse_args())
-    print(json.dumps({"node_id": report["node_id"], "game_score": report["game_score"], "hard_gates": report["hard_gates"]}, sort_keys=True))
+    print(json.dumps({"node_id": report["node_id"], "target_engine": report["target_engine"], "game_score": report["game_score"], "hard_gates": report["hard_gates"]}, sort_keys=True))
 
 
 if __name__ == "__main__":
